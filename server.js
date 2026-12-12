@@ -484,6 +484,33 @@ const CSS = `
   .tabs a{text-decoration:none;color:#9aa3b2;font-size:13px;font-weight:600;padding:7px 12px;border-radius:999px;border:1px solid #262c38}
   .tabs a.active{background:#6d5cff;color:#fff;border-color:#6d5cff}
   .empty{text-align:center;color:#9aa3b2;padding:34px 18px;line-height:1.6}
+  .sidebar{position:fixed;inset:0 auto 0 0;width:248px;background:#12161e;border-right:1px solid #232b3a;padding:20px 14px;display:flex;flex-direction:column;gap:4px;z-index:40;overflow-y:auto}
+  .sidebar .brand{display:flex;align-items:center;gap:10px;padding:2px 8px 16px}
+  .sidebar .brand .avatar{width:38px;height:38px;border-radius:11px;font-size:17px}
+  .sidebar .brand b{font-size:16px} .sidebar .brand span{display:block;color:#9aa3b2;font-size:12px;font-weight:400}
+  .sidebar a{display:flex;align-items:center;gap:10px;text-decoration:none;color:#aeb8c8;font-size:14px;font-weight:600;padding:10px 12px;border-radius:11px}
+  .sidebar a:hover{background:#1a212e;color:#fff} .sidebar a.active{background:#6d5cff;color:#fff}
+  .sidebar .side-label{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:#68738a;margin:16px 10px 6px}
+  .sidebar .count{margin-left:auto;background:#facc15;color:#111;font-size:11px;font-weight:800;border-radius:999px;padding:1px 8px}
+  .sidebar .spacer{flex:1}
+  .wrap{max-width:860px}
+  body.has-sidebar .wrap{margin-left:248px;max-width:1180px}
+  .mobilebar{display:none}
+  .thread{display:flex;gap:12px;align-items:center;text-decoration:none;color:inherit}
+  .thread .avatar{width:44px;height:44px;font-size:17px}
+  .thread-main{flex:1;min-width:0} .thread-name{font-weight:700}
+  .thread-last{color:#9aa3b2;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .thread-meta{text-align:right;color:#68738a;font-size:12px;flex:none}
+  .section-title{font-size:17px;margin:22px 0 12px}
+  @media (min-width:901px){ .wrap{padding:24px 26px 32px} }
+  @media (max-width:900px){
+    .sidebar{transform:translateX(-100%);transition:transform .25s ease;box-shadow:0 0 60px rgba(0,0,0,.5)}
+    .sidebar.open{transform:none}
+    body.has-sidebar .wrap{margin-left:0}
+    .mobilebar{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+    .mobilebar button{padding:9px 13px;background:#1a212e}
+    .mobilebar b{font-size:16px}
+  }
   @media (max-width:760px){ .stats{grid-template-columns:repeat(2,1fr)} .grid{grid-template-columns:1fr} }
   @media (max-width:560px){
     .wrap{padding:12px 10px 16px} h1{font-size:20px} .msg{max-width:94%}
@@ -565,8 +592,89 @@ const CLIENT_JS = `
 
 
 function nav(active) {
-  const item = (href, label, key) => `<a href="${href}" class="${active === key ? 'active' : ''}">${label}</a>`;
-  return `<nav class="main">${item('/dashboard', 'Dashboard', 'dashboard')}${item('/chat', 'Chat', 'chat')}${item('/muse', 'Painel do Muse', 'muse')}${item('/demos', 'Demonstrações', 'demos')}${item('/settings', 'Configurações', 'settings')}${item('/logout', 'Sair', 'logout')}</nav>`;
+  const item = (href, label, key, count) => `<a href="${href}" class="${active === key ? 'active' : ''}">${label}${count ? `<span class="count">${count}</span>` : ''}</a>`;
+  const pending = state.tasks.filter(t => t.status === 'pendente').length;
+  const sessionItems = evoSessions().map(session => {
+    const st = sessionStats(session);
+    return item('/sessions/' + esc(session.id), esc(session.name || 'Sessão'), 'session-' + session.id, st.pending);
+  }).join('');
+  return `<aside class="sidebar" id="sidebar">
+      <div class="brand"><div class="avatar">M</div><div><b>Muse Control Hub</b><span>Atendimento e vendas</span></div></div>
+      ${item('/dashboard', 'Dashboard', 'dashboard')}
+      ${item('/conversations', 'Conversas', 'conversations', pending)}
+      ${item('/chat', 'Chat com o Muse', 'chat')}
+      ${item('/muse', 'Painel do Muse', 'muse')}
+      ${item('/demos', 'Demonstrações', 'demos')}
+      <div class="side-label">Sessões WhatsApp</div>
+      ${sessionItems || '<a href="/settings">+ Cadastrar sessão</a>'}
+      <div class="spacer"></div>
+      ${item('/settings', 'Configurações', 'settings')}
+      ${item('/logout', 'Sair', 'logout')}
+    </aside>
+    <div class="mobilebar"><button type="button" onclick="document.getElementById('sidebar').classList.toggle('open')">☰</button><b>Muse Control Hub</b></div>
+    <script>document.body.classList.add('has-sidebar');</script>`;
+}
+function conversations() {
+  const threads = new Map();
+  for (const m of state.messages) {
+    const key = (m.sessionId || 'hub') + '|' + (m.phone || 'chat');
+    if (!threads.has(key)) threads.set(key, {
+      key, sessionId: m.sessionId || null, sessionName: m.sessionName || 'Chat do Hub',
+      phone: m.phone || '', messages: [], pending: 0,
+    });
+    threads.get(key).messages.push(m);
+  }
+  for (const t of state.tasks) {
+    if (t.status !== 'pendente') continue;
+    const key = (t.sessionId || 'hub') + '|' + (t.phone || 'chat');
+    if (threads.has(key)) threads.get(key).pending += 1;
+  }
+  return [...threads.values()]
+    .map(t => ({ ...t, last: t.messages[t.messages.length - 1] }))
+    .sort((a, b) => String(b.last.at).localeCompare(String(a.last.at)));
+}
+function conversationsPage(sessionFilter) {
+  const all = conversations().filter(t => !sessionFilter || t.sessionId === sessionFilter);
+  const rows = all.map(t => `
+    <div class="card"><a class="thread" href="/conversations/${esc(t.sessionId || 'hub')}/${esc(t.phone || 'chat')}">
+      <div class="avatar">${esc((t.sessionName || 'C').trim().charAt(0).toUpperCase())}</div>
+      <div class="thread-main">
+        <div class="thread-name">${esc(t.phone || 'Você')} <span class="badge">${esc(t.sessionName)}</span>
+        ${t.pending ? `<span class="badge wait">${t.pending} aguardando resposta</span>` : ''}</div>
+        <div class="thread-last">${t.last.from === 'user' ? 'Cliente: ' : 'Muse: '}${esc(String(t.last.text).slice(0, 120))}</div>
+      </div>
+      <div class="thread-meta">${esc(String(t.last.at).replace('T', ' ').slice(5, 16))}<br>${t.messages.length} mensagens</div>
+    </a></div>`).join('');
+  return page('Conversas — Muse Control Hub', `
+    <div class="topbar"><div><h1>Conversas</h1><div class="sub">Cada cliente é uma conversa separada, mesmo dentro da mesma sessão.</div></div></div>
+    ${nav('conversations')}
+    <div class="tabs"><a href="/conversations" class="${!sessionFilter ? 'active' : ''}">Todas as sessões</a>${evoSessions().map(x => `<a href="/conversations?session=${esc(x.id)}" class="${sessionFilter === x.id ? 'active' : ''}">${esc(x.name || x.id)}</a>`).join('')}</div>
+    ${rows || '<div class="card empty">Nenhuma conversa ainda. Quando um cliente chamar no WhatsApp, a conversa aparece aqui.</div>'}
+  `, '', true);
+}
+function conversationPage(sessionId, phone) {
+  const thread = conversations().find(t => (t.sessionId || 'hub') === sessionId && (t.phone || 'chat') === phone);
+  if (!thread) return null;
+  const session = thread.sessionId ? evoSession(thread.sessionId) : null;
+  const msgHtml = thread.messages.map(m => `
+    <div class="msg ${m.from}" style="align-self:${m.from === 'user' ? 'flex-end' : 'flex-start'}">
+      <div class="who">${m.from === 'user' ? 'Cliente' : 'Muse'}</div>${esc(m.text)}
+      <div class="time">${esc(String(m.at).replace('T', ' ').slice(0, 16))}</div></div>`).join('');
+  return page('Conversa — Muse Control Hub', `
+    <div class="topbar"><div><h1>${esc(thread.phone || 'Chat do Hub')}</h1>
+      <div class="sub">${esc(thread.sessionName)}${session ? ' · instância ' + esc(session.instance || '') : ''}</div></div>
+      ${thread.pending ? `<span class="badge wait">${thread.pending} aguardando resposta do Muse</span>` : '<span class="badge">em dia</span>'}</div>
+    ${nav('conversations')}
+    <div class="card"><div style="display:flex;flex-direction:column">${msgHtml}</div></div>
+    ${session && thread.phone ? `<div class="card"><div class="label">Responder manualmente pelo WhatsApp desta sessão</div>
+      <form method="POST" action="/conversations/send">
+        <input type="hidden" name="sessionId" value="${esc(session.id)}">
+        <input type="hidden" name="phone" value="${esc(thread.phone)}">
+        <textarea name="text" rows="2" placeholder="Escreva a mensagem para o cliente…" required></textarea>
+        <div style="margin-top:10px"><button type="submit">Enviar pelo WhatsApp</button></div>
+      </form>
+      <div class="hint">O Muse continua respondendo automaticamente as próximas mensagens desta conversa.</div></div>` : ''}
+  `, '', true);
 }
 function sessionStats(session) {
   const tasks = state.tasks.filter(t => t.sessionId === session.id);
@@ -615,7 +723,20 @@ function dashboardPage() {
       <div class="stat"><b>${msgsToday}</b><span>mensagens hoje</span></div>
       <div class="stat"><b>${(state.demos || []).length}</b><span>sites de demonstração</span></div>
     </div>
+    <h2 class="section-title">Sessões WhatsApp</h2>
     ${cards ? `<div class="grid">${cards}</div>` : `<div class="card empty">Nenhuma sessão ainda.<br><a href="/settings">Cadastre a primeira credencial da Evolution</a> e ela aparece aqui com conversa, prompt e demonstrações próprios.</div>`}
+    <h2 class="section-title">Fila agora</h2>
+    ${state.tasks.filter(t => t.status === 'pendente').length
+      ? state.tasks.filter(t => t.status === 'pendente').map(t => `<div class="card"><span class="badge wait">aguardando</span> <strong>${esc(t.sessionName || 'Chat do Hub')}</strong> ${t.phone ? '· ' + esc(t.phone) : ''}<div class="task" style="font-size:15px;margin-top:6px">${esc(t.text)}</div></div>`).join('')
+      : '<div class="card empty">Nenhum pedido aguardando. O Muse está em dia. ✅</div>'}
+    <h2 class="section-title">Conversas recentes</h2>
+    ${conversations().slice(0, 6).map(t => `<div class="card"><a class="thread" href="/conversations/${esc(t.sessionId || 'hub')}/${esc(t.phone || 'chat')}">
+      <div class="avatar">${esc((t.sessionName || 'C').trim().charAt(0).toUpperCase())}</div>
+      <div class="thread-main"><div class="thread-name">${esc(t.phone || 'Você')} <span class="badge">${esc(t.sessionName)}</span></div>
+      <div class="thread-last">${esc(String(t.last.text).slice(0, 120))}</div></div>
+      <div class="thread-meta">${esc(String(t.last.at).replace('T', ' ').slice(5, 16))}</div></a></div>`).join('')
+      || '<div class="card empty">Nenhuma conversa ainda.</div>'}
+    <div class="row"><a href="/conversations">Ver todas as conversas →</a></div>
   `, '', true);
 }
 function sessionPage(session, host) {
@@ -966,6 +1087,33 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(sessionPage(session, req.headers.host));
     }
+
+    if (req.method === 'GET' && p === '/conversations') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(conversationsPage(url.searchParams.get('session') || ''));
+    }
+    if (req.method === 'GET' && p.startsWith('/conversations/')) {
+      const parts = p.split('/');
+      const html = conversationPage(parts[2] || 'hub', parts[3] || 'chat');
+      if (!html) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Conversa não encontrada.'); }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(html);
+    }
+    if (req.method === 'POST' && p === '/conversations/send') {
+      const body = await readBody(req);
+      const session = evoSession(String(body.sessionId || ''));
+      const phone = normalizePhone(body.phone);
+      const text = String(body.text || '').trim();
+      if (session && phone && text && evoConfigured(session)) {
+        try { await evoSendText(session, phone, text); } catch (e) { console.error('Envio manual falhou:', e.message); }
+        state.messages.push({ from: 'muse', text, at: new Date().toISOString(), source: 'whatsapp',
+          phone, sessionId: session.id, sessionName: session.name || '', manual: true });
+        save(); broadcast();
+      }
+      res.writeHead(302, { Location: `/conversations/${session ? session.id : 'hub'}/${phone || 'chat'}` });
+      return res.end();
+    }
+
     if (req.method === 'GET' && p === '/chat') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(chatPage(url.searchParams.get('session') || ''));
     }
@@ -1149,7 +1297,10 @@ const server = http.createServer(async (req, res) => {
       if (!text || !String(text).trim()) return sendJson(res, 400, { error: 'text é obrigatório' });
       const task = (taskId && state.tasks.find(t => t.id === taskId && t.status === 'pendente')) || currentTask();
       if (task) { task.status = 'concluida'; task.repliedAt = new Date().toISOString(); }
-      state.messages.push({ from: 'muse', text: String(text).trim(), at: new Date().toISOString(), taskId: task ? task.id : null });
+      state.messages.push({ from: 'muse', text: String(text).trim(), at: new Date().toISOString(),
+        taskId: task ? task.id : null, source: task ? task.source : 'chat',
+        phone: task ? task.phone : null, sessionId: task ? task.sessionId : null,
+        sessionName: task ? task.sessionName : '' });
       save(); broadcast();
       // Pedido que veio pelo WhatsApp recebe a resposta pelo WhatsApp.
       let whatsapp = null;
