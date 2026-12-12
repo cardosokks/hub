@@ -284,6 +284,12 @@ function parseEvolutionMessage(body, session) {
 // e nenhum código/arquivo é entregue ao cliente. Ajustes são novas versões
 // da mesma URL, conforme o cliente pede na conversa.
 state.demos = state.demos || [];
+state.webhookLog = state.webhookLog || [];
+function logWebhook(entry) {
+  state.webhookLog.push({ at: new Date().toISOString(), ...entry });
+  if (state.webhookLog.length > 50) state.webhookLog = state.webhookLog.slice(-50);
+  save();
+}
 const DEMO_DIR = path.join(path.dirname(DATA_FILE), 'demo-logos');
 const demoById = id => state.demos.find(d => d.id === id) || null;
 const DEMO_THEMES = {
@@ -646,6 +652,11 @@ function sessionPage(session, host) {
         <div class="hint">Cole na Evolution (instância → Webhook, só MESSAGES_UPSERT, com Webhook Base64 ligado para receber logos).</div>
         <div class="label" style="margin-top:16px">Demonstrações desta sessão</div>${demoHtml}</div>
     </div>
+    <div class="card" style="margin-top:12px"><div class="label">Últimos eventos do webhook</div>
+      ${(state.webhookLog || []).filter(l => l.sessionId === session.id).slice(-8).reverse().map(l =>
+        `<div class="last-msg" style="margin-bottom:8px">${esc(String(l.at).replace('T', ' ').slice(0, 19))} · <strong>${esc(l.result)}</strong>${l.phone ? ' · ' + esc(l.phone) : ''}${l.fromMe ? ' · enviada pelo próprio número (fromMe)' : ''}</div>`).join('')
+        || '<div class="hint">Nenhum evento recebido ainda. Se você mandou mensagem e nada aparece aqui, o webhook não está chegando: confira a URL colada na Evolution e o evento MESSAGES_UPSERT.</div>'}
+    </div>
     <div class="card" style="margin-top:12px"><div class="label">Conversa recente</div>
       <div style="display:flex;flex-direction:column">${msgHtml}</div></div>
   `, '', true);
@@ -837,16 +848,24 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && p.startsWith('/webhook/evolution')) {
       const sessionId = p.split('/')[3] || '';
       const session = evoSession(sessionId) || (evoSessions().length === 1 ? evoSessions()[0] : null);
-      if (!session) return sendJson(res, 404, { error: 'sessão não encontrada' });
+      if (!session) { logWebhook({ result: 'sessao_nao_encontrada', sessionId }); return sendJson(res, 404, { error: 'sessão não encontrada' }); }
       const secret = url.searchParams.get('secret') || '';
-      if (!timingSafeEqualStr(secret, evoWebhookSecret(session))) return sendJson(res, 403, { error: 'segredo inválido' });
-      if (session.enabled === false) return sendJson(res, 200, { ok: true, ignored: 'sessão desativada' });
+      if (!timingSafeEqualStr(secret, evoWebhookSecret(session))) { logWebhook({ result: 'segredo_invalido', sessionId: session.id }); return sendJson(res, 403, { error: 'segredo inválido' }); }
+      if (session.enabled === false) { logWebhook({ result: 'sessao_desativada', sessionId: session.id }); return sendJson(res, 200, { ok: true, ignored: 'sessão desativada' }); }
       const body = await readBody(req);
-      const event = String(body.event || '').toUpperCase();
-      if (event && event !== 'MESSAGES_UPSERT') return sendJson(res, 200, { ok: true, ignored: event });
-      if (session.receive === false) return sendJson(res, 200, { ok: true, ignored: 'recebimento desativado' });
+      // A Evolution envia o evento como "messages.upsert" (minúsculo, com ponto),
+      // não "MESSAGES_UPSERT" — normaliza antes de comparar.
+      const event = String(body.event || '').toUpperCase().replace(/[.-]/g, '_');
+      if (event && event !== 'MESSAGES_UPSERT') { logWebhook({ result: 'evento_ignorado', sessionId: session.id, event }); return sendJson(res, 200, { ok: true, ignored: event }); }
+      if (session.receive === false) { logWebhook({ result: 'recebimento_desativado', sessionId: session.id }); return sendJson(res, 200, { ok: true, ignored: 'recebimento desativado' }); }
       const parsed = parseEvolutionMessage(body, session);
-      if (!parsed) return sendJson(res, 200, { ok: true, ignored: 'sem texto ou remetente' });
+      if (!parsed) {
+        const d = body && body.data;
+        logWebhook({ result: 'ignorado_sem_texto_ou_remetente', sessionId: session.id,
+          fromMe: !!(d && d.key && d.key.fromMe),
+          remoteJid: (d && d.key && (d.key.remoteJidAlt || d.key.remoteJid)) || '' });
+        return sendJson(res, 200, { ok: true, ignored: 'sem texto ou remetente' });
+      }
       const task = {
         id: crypto.randomUUID(), text: parsed.text, status: 'pendente',
         createdAt: new Date().toISOString(), source: 'whatsapp',
@@ -864,6 +883,7 @@ const server = http.createServer(async (req, res) => {
       state.tasks.push(task);
       state.messages.push({ from: 'user', text: parsed.text, at: task.createdAt, taskId: task.id, source: 'whatsapp', phone: parsed.phone, sessionId: session.id, sessionName: session.name || '' });
       save(); broadcast();
+      logWebhook({ result: 'recebido', sessionId: session.id, phone: parsed.phone });
       return sendJson(res, 201, { ok: true, taskId: task.id, status: queueStatus() });
     }
 
@@ -1050,6 +1070,9 @@ const server = http.createServer(async (req, res) => {
       const file = path.join(DEMO_DIR, 'task-' + taskId + '.b64');
       if (!fs.existsSync(file)) return sendJson(res, 404, { error: 'sem imagem nesta tarefa (ative Webhook Base64 na Evolution)' });
       return sendJson(res, 200, { ok: true, logoDataUrl: fs.readFileSync(file, 'utf8') });
+    }
+    if (req.method === 'GET' && p === '/api/webhook-log') {
+      return sendJson(res, 200, { log: state.webhookLog.slice(-50).reverse() });
     }
     // Fila de demonstrações: o Muse cria/atualiza e recebe a URL pública.
     if (req.method === 'GET' && p === '/api/demos') {
