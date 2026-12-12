@@ -8,7 +8,7 @@ services:
       - HUB_TOKEN=${HUB_TOKEN:?defina HUB_TOKEN no Coolify}
     volumes:
       - hub-data:/data
-    ports:
+    expose:
       - "3000"
 
 volumes:

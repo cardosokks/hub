@@ -24,10 +24,11 @@ Abre http://127.0.0.1:3000/chat e http://127.0.0.1:3000/muse
 
 ## Subir no Coolify (recomendado)
 
-1. Crie um recurso **Docker Compose** apontando pra este projeto.
-2. Nas variáveis de ambiente, defina `HUB_TOKEN` com um valor longo e aleatório.
-3. Aponte o domínio pro serviço `hub`, porta **3000**.
-4. Deploy. Acesse `https://seu-dominio/chat?token=SEU_TOKEN` e `https://seu-dominio/muse?token=SEU_TOKEN`.
+1. Suba o código num repositório **sem** `data.json` e sem `.env` (o `.gitignore` já bloqueia os dois; se enviar arquivos pela tela do GitHub, confira na mão). O `data.json` local tem seu histórico de conversa e o `.env` pode ter o token.
+2. Crie um recurso **Docker Compose** apontando pra este projeto.
+3. Nas variáveis de ambiente, defina `HUB_TOKEN` com um valor longo e aleatório. Sem ele o deploy falha de propósito — o Hub nunca sobe aberto na internet.
+4. Aponte o domínio pro serviço `hub`, porta **3000**. O compose só expõe a porta internamente (`expose`), sem publicar a 3000 direto na VPS: o acesso é só pelo domínio, com HTTPS.
+5. Deploy e confira `https://seu-dominio/health` (responde `{"ok":true,...}` sem token). Depois acesse `https://seu-dominio/chat?token=SEU_TOKEN`.
 
 > O volume `hub-data` guarda a fila e a conversa entre redeploys. Não apague.
 
