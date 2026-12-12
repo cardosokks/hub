@@ -1,0 +1,56 @@
+{
+  "tasks": [
+    {
+      "id": "e8009fd9-7ad1-4077-ada5-9707e10095ee",
+      "text": "oi muse estou testando",
+      "status": "concluida",
+      "createdAt": "2026-12-12T13:29:39.469Z",
+      "repliedAt": "2026-12-12T13:30:35.268Z"
+    },
+    {
+      "id": "b3addbb3-7cf8-48a6-b182-14f393e33b9b",
+      "text": "maravilha",
+      "status": "concluida",
+      "createdAt": "2026-12-12T13:30:44.514Z",
+      "repliedAt": "2026-12-12T13:31:37.717Z"
+    },
+    {
+      "id": "0315e365-82c9-4b81-9320-0077d9079498",
+      "text": "teste",
+      "status": "pendente",
+      "createdAt": "2026-12-12T13:33:46.553Z"
+    }
+  ],
+  "messages": [
+    {
+      "from": "user",
+      "text": "oi muse estou testando",
+      "at": "2026-12-12T13:29:39.469Z",
+      "taskId": "e8009fd9-7ad1-4077-ada5-9707e10095ee"
+    },
+    {
+      "from": "muse",
+      "text": "Oi, Ricardo! Teste recebido e respondido. E boa notícia: a versão nova do Hub em Node.js já está pronta no chat, com /chat, /muse e API pra eu responder instantâneo, sem digitar letra por letra. É só subir no Coolify.",
+      "at": "2026-12-12T13:30:35.268Z",
+      "taskId": "e8009fd9-7ad1-4077-ada5-9707e10095ee"
+    },
+    {
+      "from": "user",
+      "text": "maravilha",
+      "at": "2026-12-12T13:30:44.514Z",
+      "taskId": "b3addbb3-7cf8-48a6-b182-14f393e33b9b"
+    },
+    {
+      "from": "muse",
+      "text": "Maravilha mesmo, Ricardo! A versão nova está rodando e eu já estou operando nela. Quando quiser o próximo nível — resposta instantânea via API, sem aba aberta — é só subir no Coolify e me passar o domínio.",
+      "at": "2026-12-12T13:31:37.717Z",
+      "taskId": "b3addbb3-7cf8-48a6-b182-14f393e33b9b"
+    },
+    {
+      "from": "user",
+      "text": "teste",
+      "at": "2026-12-12T13:33:46.553Z",
+      "taskId": "0315e365-82c9-4b81-9320-0077d9079498"
+    }
+  ]
+}

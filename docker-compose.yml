@@ -1,0 +1,15 @@
+services:
+  hub:
+    build: .
+    restart: unless-stopped
+    environment:
+      - PORT=3000
+      - DATA_FILE=/data/data.json
+      - HUB_TOKEN=${HUB_TOKEN:?defina HUB_TOKEN no Coolify}
+    volumes:
+      - hub-data:/data
+    ports:
+      - "3000:3000"
+
+volumes:
+  hub-data:

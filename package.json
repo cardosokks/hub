@@ -1,0 +1,1 @@
+{"description":"Painel de tarefas entre você e o Muse: /chat envia pedidos, /muse responde, API instantânea.","engines":{"node":">=18"},"main":"server.js","name":"muse-control-hub","scripts":{"start":"node server.js"},"version":"1.0.0"}
