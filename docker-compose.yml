@@ -9,7 +9,7 @@ services:
     volumes:
       - hub-data:/data
     ports:
-      - "3000:3000"
+      - "3000"
 
 volumes:
   hub-data:
