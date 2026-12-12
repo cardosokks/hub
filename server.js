@@ -40,7 +40,7 @@ function snapshot() {
   const t = currentTask();
   return {
     status: queueStatus(),
-    task: t ? { id: t.id, text: t.text, createdAt: t.createdAt, source: t.source || 'chat', phone: t.phone || null, pushName: t.pushName || '', sessionId: t.sessionId || null, sessionName: t.sessionName || '', sessionPrompt: t.sessionPrompt || '' } : null,
+    task: t ? { id: t.id, text: t.text, createdAt: t.createdAt, source: t.source || 'chat', phone: t.phone || null, pushName: t.pushName || '', sessionId: t.sessionId || null, sessionName: t.sessionName || '', sessionPrompt: t.sessionPrompt || '', hasImage: !!t.hasImage, messageId: t.messageId || '' } : null,
     pending: state.tasks.filter(x => x.status === 'pendente').length,
     messages: state.messages.slice(-100),
   };
@@ -265,8 +265,150 @@ function parseEvolutionMessage(body, session) {
     || (msg.imageMessage && msg.imageMessage.caption)
     || (msg.videoMessage && msg.videoMessage.caption)
     || '';
-  if (!phone || !String(text).trim()) return null;
-  return { phone, text: String(text).trim(), pushName: data.pushName || '' };
+  const hasImage = !!(msg.imageMessage || msg.stickerMessage);
+  if (!phone || (!String(text).trim() && !hasImage)) return null;
+  return {
+    phone,
+    text: String(text).trim() || '[o cliente enviou uma imagem — pode ser a logo ou arte do negócio]',
+    pushName: data.pushName || '',
+    messageId: data.key.id || '',
+    imageBase64: hasImage ? (data.message.base64 || msg.base64 || '') : '',
+    imageMime: hasImage ? ((msg.imageMessage && msg.imageMessage.mimetype) || 'image/jpeg') : '',
+  };
+}
+
+// ---------- sites de demonstração ----------
+// O Muse envia pela API tudo que sabe do cliente (negócio, nicho, serviços,
+// cores, logo) e o Hub gera uma landing page de demonstração em /demo/<id>.
+// É só vitrine: faixa "DEMONSTRAÇÃO", marca d'água, noindex, expira em 7 dias
+// e nenhum código/arquivo é entregue ao cliente. Ajustes são novas versões
+// da mesma URL, conforme o cliente pede na conversa.
+state.demos = state.demos || [];
+const DEMO_DIR = path.join(path.dirname(DATA_FILE), 'demo-logos');
+const demoById = id => state.demos.find(d => d.id === id) || null;
+const DEMO_THEMES = {
+  barbearia:   { bg: '#12100d', surface: '#1d1913', text: '#f3ead9', muted: '#b8a888', accent: '#c9a24b' },
+  beleza:      { bg: '#fdf6f3', surface: '#ffffff', text: '#3d2b2b', muted: '#8a6d6d', accent: '#c4707e' },
+  clinica:     { bg: '#f4f9f9', surface: '#ffffff', text: '#173a3a', muted: '#5d7d7d', accent: '#1f9d8f' },
+  pet:         { bg: '#fffaf0', surface: '#ffffff', text: '#3a2e1a', muted: '#8a7550', accent: '#e08a2e' },
+  oficina:     { bg: '#10151c', surface: '#18202b', text: '#e8eef5', muted: '#93a5b8', accent: '#e4572e' },
+  fitness:     { bg: '#0e120e', surface: '#171d17', text: '#edf5ec', muted: '#9db39a', accent: '#7ac74f' },
+  padrao:      { bg: '#101318', surface: '#1a1f28', text: '#eef1f6', muted: '#9aa6b8', accent: '#5b8def' },
+};
+function demoTheme(demo) {
+  const base = DEMO_THEMES[demo.theme] || DEMO_THEMES.padrao;
+  const clean = c => (/^#[0-9a-f]{6}$/i.test(c || '') ? c : null);
+  return { ...base, accent: clean(demo.accentColor) || base.accent, bg: clean(demo.bgColor) || base.bg };
+}
+function slugify(text) {
+  return String(text || 'demo').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'demo';
+}
+function saveDemoLogo(demo, dataUrl) {
+  const match = /^data:image\/(png|jpe?g|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ''));
+  if (!match) return false;
+  const buffer = Buffer.from(match[2], 'base64');
+  if (buffer.length > 2 * 1024 * 1024) return false;
+  fs.mkdirSync(DEMO_DIR, { recursive: true });
+  const ext = match[1] === 'jpg' ? 'jpeg' : match[1];
+  fs.writeFileSync(path.join(DEMO_DIR, demo.id + '.' + ext), buffer);
+  demo.logoExt = ext;
+  return true;
+}
+function upsertDemo(input) {
+  let demo = input.id ? demoById(String(input.id)) : null;
+  if (!demo) {
+    demo = {
+      id: slugify(input.businessName) + '-' + crypto.randomBytes(3).toString('hex'),
+      createdAt: new Date().toISOString(), version: 0, status: 'pronta',
+    };
+    state.demos.push(demo);
+  }
+  const fields = ['businessName', 'niche', 'city', 'tagline', 'about', 'whatsapp', 'address',
+    'hours', 'instagram', 'theme', 'accentColor', 'bgColor', 'clientName', 'clientPhone',
+    'sessionId', 'notes', 'status'];
+  for (const f of fields) if (input[f] !== undefined) demo[f] = String(input[f]).slice(0, 2000);
+  if (Array.isArray(input.services)) {
+    demo.services = input.services.slice(0, 24).map(s => ({
+      name: String(s.name || '').slice(0, 120),
+      price: String(s.price || '').slice(0, 40),
+      description: String(s.description || '').slice(0, 240),
+    })).filter(s => s.name);
+  }
+  if (Array.isArray(input.highlights)) demo.highlights = input.highlights.slice(0, 8).map(h => String(h).slice(0, 140));
+  if (input.logoDataUrl) saveDemoLogo(demo, input.logoDataUrl);
+  demo.version += 1;
+  demo.updatedAt = new Date().toISOString();
+  demo.expiresAt = new Date(Date.now() + 7 * 864e5).toISOString();
+  save();
+  return demo;
+}
+function demoPublic(demo, host) {
+  return {
+    id: demo.id, businessName: demo.businessName, niche: demo.niche, status: demo.status,
+    version: demo.version, url: host ? `https://${host}/demo/${demo.id}` : `/demo/${demo.id}`,
+    clientName: demo.clientName, clientPhone: demo.clientPhone,
+    createdAt: demo.createdAt, updatedAt: demo.updatedAt, expiresAt: demo.expiresAt,
+  };
+}
+function demoPage(demo) {
+  const t = demoTheme(demo);
+  const name = esc(demo.businessName || 'Seu negócio');
+  const services = (demo.services || []).map(s => `
+      <article class="service"><div><h3>${esc(s.name)}</h3>${s.description ? `<p>${esc(s.description)}</p>` : ''}</div>
+      ${s.price ? `<strong>${esc(s.price)}</strong>` : ''}</article>`).join('');
+  const highlights = (demo.highlights || []).map(h => `<li>${esc(h)}</li>`).join('');
+  const wa = String(demo.whatsapp || '').replace(/\D/g, '');
+  return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>${name} — demonstração</title>
+<style>
+  *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:${t.bg};color:${t.text}}
+  .demo-bar{position:sticky;top:0;z-index:10;background:#111;color:#ffd75e;text-align:center;padding:10px 14px;font-size:13px;font-weight:700;letter-spacing:.04em}
+  .wrap{max-width:880px;margin:0 auto;padding:0 20px 90px}
+  header{padding:64px 0 40px;text-align:center}
+  .logo{width:110px;height:110px;object-fit:contain;border-radius:24px;background:${t.surface};padding:10px;margin-bottom:18px}
+  .initial{width:92px;height:92px;margin:0 auto 18px;border-radius:28px;background:${t.accent};color:#fff;display:grid;place-items:center;font-size:42px;font-weight:800}
+  h1{font-size:clamp(34px,7vw,56px);line-height:1.05;margin:0 0 12px}
+  .tagline{font-size:clamp(17px,3.5vw,22px);color:${t.muted};max-width:620px;margin:0 auto 28px;line-height:1.5}
+  .cta{display:inline-block;background:${t.accent};color:#fff;text-decoration:none;font-weight:800;padding:16px 30px;border-radius:999px;font-size:17px;box-shadow:0 12px 30px rgba(0,0,0,.25)}
+  section{margin-top:44px} h2{font-size:26px;margin:0 0 18px}
+  .service{display:flex;justify-content:space-between;gap:18px;background:${t.surface};border-radius:18px;padding:20px;margin-bottom:12px;align-items:center}
+  .service h3{margin:0 0 4px;font-size:18px} .service p{margin:0;color:${t.muted};line-height:1.45}
+  .service strong{color:${t.accent};font-size:19px;white-space:nowrap}
+  .card{background:${t.surface};border-radius:18px;padding:22px;line-height:1.65;color:${t.muted}}
+  .card strong{color:${t.text}} ul{margin:0;padding-left:20px;line-height:1.9;color:${t.muted}}
+  footer{text-align:center;color:${t.muted};margin-top:52px;font-size:14px;line-height:1.7}
+  .watermark{position:fixed;inset:0;display:grid;place-items:center;pointer-events:none;z-index:5}
+  .watermark span{transform:rotate(-24deg);font-size:clamp(52px,13vw,120px);font-weight:900;letter-spacing:.08em;color:${t.text};opacity:.055;white-space:nowrap}
+  .float-cta{position:fixed;left:16px;right:16px;bottom:16px;z-index:10;text-align:center}
+  .float-cta a{display:block;background:${t.accent};color:#fff;text-decoration:none;font-weight:800;padding:17px;border-radius:16px;font-size:17px;box-shadow:0 14px 34px rgba(0,0,0,.35)}
+  @media(min-width:700px){.float-cta{display:none}}
+</style></head><body>
+<div class="demo-bar">DEMONSTRAÇÃO — site de exemplo criado pela Real Premise. Versão final após a contratação.</div>
+<div class="watermark"><span>DEMONSTRAÇÃO</span></div>
+<main class="wrap">
+  <header>
+    ${demo.logoExt ? `<img class="logo" src="/demo/${demo.id}/logo" alt="Logo de ${name}">` : `<div class="initial">${esc((demo.businessName || 'R').trim().charAt(0).toUpperCase())}</div>`}
+    <h1>${name}</h1>
+    <p class="tagline">${esc(demo.tagline || 'Agende seu horário online em menos de um minuto, sem precisar ligar.')}</p>
+    ${wa ? `<a class="cta" href="https://wa.me/${wa}">Agendar pelo WhatsApp</a>` : '<span class="cta">Agendar horário</span>'}
+  </header>
+  ${services ? `<section><h2>Serviços</h2>${services}</section>` : ''}
+  ${highlights ? `<section><h2>Por que escolher a gente</h2><div class="card"><ul>${highlights}</ul></div></section>` : ''}
+  ${demo.about ? `<section><h2>Sobre nós</h2><div class="card">${esc(demo.about)}</div></section>` : ''}
+  <section><h2>Informações</h2><div class="card">
+    ${demo.address ? `<div><strong>Endereço:</strong> ${esc(demo.address)}</div>` : ''}
+    ${demo.city ? `<div><strong>Cidade:</strong> ${esc(demo.city)}</div>` : ''}
+    ${demo.hours ? `<div><strong>Horários:</strong> ${esc(demo.hours)}</div>` : ''}
+    ${demo.instagram ? `<div><strong>Instagram:</strong> ${esc(demo.instagram)}</div>` : ''}
+    <div><strong>Agendamento:</strong> online, com confirmação automática pelo WhatsApp.</div>
+  </div></section>
+  <footer>${name}<br>Site de demonstração — o endereço definitivo, com o nome do seu negócio, entra no ar após a contratação.</footer>
+</main>
+${wa ? `<div class="float-cta"><a href="https://wa.me/${wa}">Agendar pelo WhatsApp</a></div>` : ''}
+</body></html>`;
 }
 
 // ---------- páginas ----------
@@ -313,16 +455,40 @@ const CSS = `
   .okmsg{background:#1c2b21;border:1px solid #2f5138;color:#86efac;border-radius:10px;padding:10px 12px;font-size:14px;margin-bottom:12px}
   .danger{background:#7f1d1d} .danger:hover{background:#991b1b}
   .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .wrap.wide{max-width:1080px}
+  nav.main{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px}
+  nav.main a{text-decoration:none;color:#9aa3b2;font-size:14px;font-weight:600;padding:9px 14px;border-radius:999px;border:1px solid #262c38;background:#141922}
+  nav.main a:hover{color:#e8eaf0} nav.main a.active{background:#6d5cff;color:#fff;border-color:#6d5cff}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}
+  .stat{background:#171b22;border:1px solid #262c38;border-radius:16px;padding:16px}
+  .stat b{font-size:28px;display:block;line-height:1.1} .stat span{color:#9aa3b2;font-size:13px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+  .session-card{display:flex;flex-direction:column;gap:8px}
+  .session-head{display:flex;align-items:center;gap:12px}
+  .avatar{width:46px;height:46px;border-radius:14px;background:#6d5cff;color:#fff;display:grid;place-items:center;font-size:20px;font-weight:800;flex:none}
+  .session-name{font-size:17px;font-weight:700} .session-meta{color:#9aa3b2;font-size:13px}
+  .badge{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.05em;padding:3px 9px;border-radius:999px;background:#1c2b21;color:#4ade80}
+  .badge.off{background:#2b2222;color:#f87171} .badge.wait{background:#2b2a1c;color:#facc15}
+  .prompt-preview{color:#9aa3b2;font-size:13px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+  .last-msg{background:#10141b;border:1px solid #222a38;border-radius:12px;padding:10px 12px;font-size:14px;line-height:1.45;color:#c6cdd9}
+  .card-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto}
+  .card-actions a,.card-actions button{flex:1;text-align:center;text-decoration:none;background:#232b3a;color:#e8eaf0;border-radius:10px;padding:10px 12px;font-size:14px;font-weight:600}
+  .card-actions a.primary{background:#6d5cff;color:#fff}
+  .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+  .tabs a{text-decoration:none;color:#9aa3b2;font-size:13px;font-weight:600;padding:7px 12px;border-radius:999px;border:1px solid #262c38}
+  .tabs a.active{background:#6d5cff;color:#fff;border-color:#6d5cff}
+  .empty{text-align:center;color:#9aa3b2;padding:34px 18px;line-height:1.6}
+  @media (max-width:760px){ .stats{grid-template-columns:repeat(2,1fr)} .grid{grid-template-columns:1fr} }
   @media (max-width:560px){
     .wrap{padding:12px 10px 16px} h1{font-size:20px} .msg{max-width:94%}
     .composer button{padding:12px 14px} .pill{font-size:12px}
   }
 `;
 
-function page(title, bodyHtml, script) {
+function page(title, bodyHtml, script, wide) {
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head>
-<body><div class="wrap">${bodyHtml}</div><script>${script}</script></body></html>`;
+<body><div class="wrap${wide ? ' wide' : '' }">${bodyHtml}</div><script>${script}</script></body></html>`;
 }
 
 const CLIENT_JS = `
@@ -391,12 +557,108 @@ const CLIENT_JS = `
   }
 `;
 
-function chatPage() {
+
+function nav(active) {
+  const item = (href, label, key) => `<a href="${href}" class="${active === key ? 'active' : ''}">${label}</a>`;
+  return `<nav class="main">${item('/dashboard', 'Dashboard', 'dashboard')}${item('/chat', 'Chat', 'chat')}${item('/muse', 'Painel do Muse', 'muse')}${item('/demos', 'Demonstrações', 'demos')}${item('/settings', 'Configurações', 'settings')}${item('/logout', 'Sair', 'logout')}</nav>`;
+}
+function sessionStats(session) {
+  const tasks = state.tasks.filter(t => t.sessionId === session.id);
+  const messages = state.messages.filter(m => m.sessionId === session.id);
+  return {
+    pending: tasks.filter(t => t.status === 'pendente').length,
+    total: tasks.length,
+    last: messages[messages.length - 1] || null,
+    demos: (state.demos || []).filter(d => d.sessionId === session.id).length,
+  };
+}
+function dashboardPage() {
+  const pending = state.tasks.filter(t => t.status === 'pendente').length;
+  const today = new Date().toISOString().slice(0, 10);
+  const msgsToday = state.messages.filter(m => String(m.at).slice(0, 10) === today).length;
+  const cards = evoSessions().map(session => {
+    const st = sessionStats(session);
+    const active = session.enabled !== false;
+    return `<div class="card session-card">
+      <div class="session-head">
+        <div class="avatar">${esc((session.name || 'S').trim().charAt(0).toUpperCase())}</div>
+        <div style="flex:1;min-width:0">
+          <div class="session-name">${esc(session.name || 'Sessão')}</div>
+          <div class="session-meta">${esc(session.instance || '')} · ${esc(String(session.url || '').replace(/^https?:\/\//, ''))}</div>
+        </div>
+        <span class="badge ${active ? '' : 'off'}">${active ? 'ATIVA' : 'PAUSADA'}</span>
+      </div>
+      ${st.pending ? `<span class="badge wait">${st.pending} pedido(s) na fila</span>` : ''}
+      <div class="prompt-preview">${esc(session.prompt || 'Sem prompt cadastrado — o Muse responde de forma genérica nesta sessão.')}</div>
+      ${st.last ? `<div class="last-msg"><strong>${st.last.from === 'user' ? 'Cliente' : 'Muse'}:</strong> ${esc(String(st.last.text).slice(0, 160))}</div>` : '<div class="last-msg">Nenhuma mensagem ainda nesta sessão.</div>'}
+      <div class="session-meta">${st.total} pedidos · ${st.demos} demonstrações</div>
+      <div class="card-actions">
+        <a class="primary" href="/sessions/${esc(session.id)}">Abrir sessão</a>
+        <a href="/chat?session=${esc(session.id)}">Conversa</a>
+        <a href="/settings">Editar</a>
+      </div>
+    </div>`;
+  }).join('');
+  return page('Dashboard — Muse Control Hub', `
+    <div class="topbar"><div><h1>Dashboard</h1><div class="sub">Suas sessões de atendimento e vendas em um só lugar.</div></div>
+      <div class="pill"><span class="dot ${pending ? 'ready' : ''}"></span>${pending ? pending + ' pedido(s) na fila' : 'Fila livre'}</div></div>
+    ${nav('dashboard')}
+    <div class="stats">
+      <div class="stat"><b>${evoSessions().length}</b><span>sessões cadastradas</span></div>
+      <div class="stat"><b>${pending}</b><span>pedidos aguardando</span></div>
+      <div class="stat"><b>${msgsToday}</b><span>mensagens hoje</span></div>
+      <div class="stat"><b>${(state.demos || []).length}</b><span>sites de demonstração</span></div>
+    </div>
+    ${cards ? `<div class="grid">${cards}</div>` : `<div class="card empty">Nenhuma sessão ainda.<br><a href="/settings">Cadastre a primeira credencial da Evolution</a> e ela aparece aqui com conversa, prompt e demonstrações próprios.</div>`}
+  `, '', true);
+}
+function sessionPage(session, host) {
+  const st = sessionStats(session);
+  const messages = state.messages.filter(m => m.sessionId === session.id).slice(-30);
+  const demos = (state.demos || []).filter(d => d.sessionId === session.id);
+  const msgHtml = messages.length ? messages.map(m => `
+    <div class="msg ${m.from}" style="align-self:${m.from === 'user' ? 'flex-end' : 'flex-start'}">
+      <div class="who">${m.from === 'user' ? 'Cliente' : 'Muse'}</div>${esc(m.text)}
+      <div class="time">${esc(String(m.at).replace('T', ' ').slice(0, 16))}</div></div>`).join('')
+    : '<div class="empty">Nenhuma mensagem nesta sessão ainda.</div>';
+  const demoHtml = demos.length ? demos.map(d => `
+    <div class="last-msg" style="margin-bottom:8px"><strong>${esc(d.businessName || d.id)}</strong> · v${d.version}<br>
+    <a href="/demo/${esc(d.id)}" target="_blank">${host ? 'https://' + esc(host) : ''}/demo/${esc(d.id)}</a></div>`).join('')
+    : '<div class="hint">Nenhuma demonstração gerada por esta sessão.</div>';
+  return page(session.name + ' — Muse Control Hub', `
+    <div class="topbar"><div><h1>${esc(session.name || 'Sessão')}</h1>
+      <div class="sub">${esc(session.instance || '')} · ${esc(session.url || '')}</div></div>
+      <span class="badge ${session.enabled !== false ? '' : 'off'}">${session.enabled !== false ? 'ATIVA' : 'PAUSADA'}</span></div>
+    ${nav('dashboard')}
+    <div class="stats">
+      <div class="stat"><b>${st.pending}</b><span>na fila agora</span></div>
+      <div class="stat"><b>${st.total}</b><span>pedidos no total</span></div>
+      <div class="stat"><b>${st.demos}</b><span>demonstrações</span></div>
+      <div class="stat"><b>${session.reply !== false ? 'Sim' : 'Não'}</b><span>responde no WhatsApp</span></div>
+    </div>
+    <div class="grid">
+      <div class="card"><div class="label">Prompt desta sessão</div>
+        <div class="task" style="font-size:14px">${esc(session.prompt || 'Sem prompt cadastrado.')}</div>
+        <div class="card-actions" style="margin-top:12px"><a href="/settings">Editar prompt e credenciais</a></div></div>
+      <div class="card"><div class="label">Webhook desta sessão</div>
+        <div class="field"><input type="text" readonly onclick="this.select()"
+          value="${host ? esc(`https://${host}/webhook/evolution/${session.id}?secret=${evoWebhookSecret(session)}`) : ''}"></div>
+        <div class="hint">Cole na Evolution (instância → Webhook, só MESSAGES_UPSERT, com Webhook Base64 ligado para receber logos).</div>
+        <div class="label" style="margin-top:16px">Demonstrações desta sessão</div>${demoHtml}</div>
+    </div>
+    <div class="card" style="margin-top:12px"><div class="label">Conversa recente</div>
+      <div style="display:flex;flex-direction:column">${msgHtml}</div></div>
+  `, '', true);
+}
+
+function chatPage(sessionFilter) {
   return page('Chat — Muse Control Hub', `
     <div class="topbar">
-      <div><h1>Chat</h1><div class="sub">Envie um pedido pro Muse e receba a resposta aqui. <a href="/muse">Painel do Muse</a> · <a href="/settings">Configurações</a> · <a href="/logout">Sair</a></div></div>
+      <div><h1>Chat</h1><div class="sub">Envie um pedido pro Muse e receba a resposta aqui.</div></div>
       <div class="pill"><span class="dot" id="statusDot"></span><span id="queueStatus">conectando…</span></div>
     </div>
+    ${nav('chat')}
+    <div class="tabs"><a href="/chat" class="${!sessionFilter ? 'active' : ''}">Todas</a>${evoSessions().map(x => `<a href="/chat?session=${esc(x.id)}" class="${sessionFilter === x.id ? 'active' : ''}">${esc(x.name || x.id)}</a>`).join('')}</div>
     <div class="card chatcard"><div class="label">Conversa</div><div id="messages"></div>
       <div class="working" id="working"><span class="pulse"></span><span id="workingText">Muse está trabalhando no seu pedido…</span></div>
     </div>
@@ -420,7 +682,8 @@ function chatPage() {
       if (ready) workingText.textContent = s.pending > 1
         ? 'Muse está trabalhando… (' + s.pending + ' pedidos na fila)'
         : 'Muse está trabalhando no seu pedido…';
-      renderMessages(msgsEl, s.messages);
+      const filter = ${JSON.stringify(sessionFilter || '')};
+      renderMessages(msgsEl, filter ? s.messages.filter(m => m.sessionId === filter) : s.messages);
       if (ready) msgsEl.scrollTop = msgsEl.scrollHeight;
     });
     wireComposer(document.getElementById('taskText'), document.getElementById('sendTaskBtn'), async text => {
@@ -432,9 +695,10 @@ function chatPage() {
 function musePage() {
   return page('Painel do Muse — /muse', `
     <div class="topbar">
-      <div><h1>Painel do Muse</h1><div class="sub">Onde o Muse lê o pedido e envia a resposta. <a href="/chat">Chat</a> · <a href="/settings">Configurações</a> · <a href="/logout">Sair</a></div></div>
+      <div><h1>Painel do Muse</h1><div class="sub">Onde o Muse lê o pedido e envia a resposta.</div></div>
       <div class="pill"><span class="dot" id="statusDot"></span><span id="queueStatus">conectando…</span></div>
     </div>
+    ${nav('muse')}
     <div class="card"><div class="label">Pedido Atual para o Muse Executar</div><div class="task" id="currentTask">Nenhum pedido pendente no momento.</div></div>
     <div class="card"><div class="label">Resposta do Muse</div>
       <textarea id="replyText" rows="3" placeholder="Cole a resposta completa aqui…"></textarea>
@@ -524,6 +788,7 @@ function settingsPage(message, host) {
     <div class="topbar">
       <div><h1>Configurações</h1><div class="sub"><a href="/chat">Chat</a> · <a href="/muse">Painel do Muse</a> · <a href="/logout">Sair</a></div></div>
     </div>
+    ${nav('settings')}
     ${message ? `<div class="okmsg">${esc(message)}</div>` : ''}
     ${sessionsHtml}
     <div class="card"><div class="label">Trocar senha de acesso</div>
@@ -587,22 +852,51 @@ const server = http.createServer(async (req, res) => {
         createdAt: new Date().toISOString(), source: 'whatsapp',
         phone: parsed.phone, pushName: parsed.pushName,
         sessionId: session.id, sessionName: session.name || '', sessionPrompt: session.prompt || '',
+        messageId: parsed.messageId || '', hasImage: !!parsed.imageBase64,
       };
+      if (parsed.imageBase64) {
+        try {
+          fs.mkdirSync(DEMO_DIR, { recursive: true });
+          fs.writeFileSync(path.join(DEMO_DIR, 'task-' + task.id + '.b64'),
+            'data:' + parsed.imageMime + ';base64,' + parsed.imageBase64);
+        } catch (e) { console.error('Não guardei a imagem da tarefa:', e.message); }
+      }
       state.tasks.push(task);
       state.messages.push({ from: 'user', text: parsed.text, at: task.createdAt, taskId: task.id, source: 'whatsapp', phone: parsed.phone, sessionId: session.id, sessionName: session.name || '' });
       save(); broadcast();
       return sendJson(res, 201, { ok: true, taskId: task.id, status: queueStatus() });
     }
+
+    // Site de demonstração: público pelo link, sem login, com marca d'água.
+    if (req.method === 'GET' && p.startsWith('/demo/')) {
+      const parts = p.split('/');
+      const demo = demoById(parts[2] || '');
+      if (!demo) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Demonstração não encontrada.'); }
+      if (new Date(demo.expiresAt) < new Date()) {
+        res.writeHead(410, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end('<!DOCTYPE html><html lang="pt-BR"><meta charset="utf-8"><body style="font-family:system-ui;text-align:center;padding:60px 20px"><h1>Demonstração expirada</h1><p>Chame a gente no WhatsApp que reativamos na hora.</p></body></html>');
+      }
+      if (parts[3] === 'logo' && demo.logoExt) {
+        const file = path.join(DEMO_DIR, demo.id + '.' + demo.logoExt);
+        if (fs.existsSync(file)) {
+          res.writeHead(200, { 'Content-Type': 'image/' + demo.logoExt, 'Cache-Control': 'public, max-age=3600' });
+          return res.end(fs.readFileSync(file));
+        }
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow' });
+      return res.end(demoPage(demo));
+    }
+
     // Migração: link antigo com ?token= válido vira sessão e limpa a URL.
     const urlToken = url.searchParams.get('token');
     if (urlToken && HUB_TOKEN && timingSafeEqualStr(urlToken, HUB_TOKEN) && req.method === 'GET') {
       setSessionCookie(req, res);
-      res.writeHead(302, { Location: p === '/' ? '/chat' : p });
+      res.writeHead(302, { Location: p === '/' ? '/dashboard' : p });
       return res.end();
     }
 
     if (req.method === 'GET' && p === '/login') {
-      if (authorized(req)) { res.writeHead(302, { Location: '/chat' }); return res.end(); }
+      if (authorized(req)) { res.writeHead(302, { Location: '/dashboard' }); return res.end(); }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(loginPage());
     }
     if (req.method === 'POST' && p === '/login') {
@@ -616,7 +910,7 @@ const server = http.createServer(async (req, res) => {
       if (password && verifyPassword(String(password))) {
         loginAttempts.delete(ip);
         setSessionCookie(req, res);
-        res.writeHead(302, { Location: '/chat' });
+        res.writeHead(302, { Location: '/dashboard' });
         return res.end();
       }
       const fails = registerLoginFailure(ip);
@@ -642,8 +936,18 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 403, { error: 'requisição recusada' });
     }
 
-    if (req.method === 'GET' && (p === '/' || p === '/chat')) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(chatPage());
+    if (req.method === 'GET' && (p === '/' || p === '/dashboard')) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(dashboardPage());
+    }
+    if (req.method === 'GET' && p.startsWith('/sessions/')) {
+      const session = evoSession(p.split('/')[2] || '');
+      if (!session) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Sessão não encontrada.'); }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(sessionPage(session, req.headers.host));
+    }
+    if (req.method === 'GET' && p === '/chat') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(chatPage(url.searchParams.get('session') || ''));
     }
     if (req.method === 'GET' && p === '/muse') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(musePage());
@@ -740,6 +1044,55 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(302, { Location: '/settings?ok=1' });
       return res.end();
     }
+
+    if (req.method === 'GET' && p.startsWith('/api/tasks/') && p.endsWith('/media')) {
+      const taskId = p.split('/')[3] || '';
+      const file = path.join(DEMO_DIR, 'task-' + taskId + '.b64');
+      if (!fs.existsSync(file)) return sendJson(res, 404, { error: 'sem imagem nesta tarefa (ative Webhook Base64 na Evolution)' });
+      return sendJson(res, 200, { ok: true, logoDataUrl: fs.readFileSync(file, 'utf8') });
+    }
+    // Fila de demonstrações: o Muse cria/atualiza e recebe a URL pública.
+    if (req.method === 'GET' && p === '/api/demos') {
+      return sendJson(res, 200, { demos: state.demos.map(d => demoPublic(d, req.headers.host)) });
+    }
+    if (req.method === 'POST' && p === '/api/demos') {
+      const body = await readBody(req);
+      if (!body.businessName && !body.id) return sendJson(res, 400, { error: 'businessName é obrigatório' });
+      const demo = upsertDemo(body);
+      return sendJson(res, 201, { ok: true, demo: demoPublic(demo, req.headers.host) });
+    }
+    if (req.method === 'DELETE' && p.startsWith('/api/demos/')) {
+      const id = p.split('/')[3] || '';
+      state.demos = state.demos.filter(d => d.id !== id);
+      save();
+      return sendJson(res, 200, { ok: true });
+    }
+    if (req.method === 'GET' && p === '/demos') {
+      const rows = state.demos.slice().reverse().map(d => {
+        const pub = demoPublic(d, req.headers.host);
+        const expired = new Date(d.expiresAt) < new Date();
+        return `<div class="card"><div class="label">${esc(d.businessName || d.id)} · v${d.version}${expired ? ' · EXPIRADA' : ''}</div>
+          <div class="task" style="font-size:14px">${esc(d.niche || '')} ${d.city ? '· ' + esc(d.city) : ''}<br>
+          <a href="/demo/${d.id}" target="_blank">${esc(pub.url)}</a><br>
+          Cliente: ${esc(d.clientName || '-')} ${d.clientPhone ? '· ' + esc(d.clientPhone) : ''} · expira em ${esc(String(d.expiresAt).slice(0, 10))}</div>
+          <form method="POST" action="/demos/delete" onsubmit="return confirm('Excluir esta demonstração?')">
+            <input type="hidden" name="id" value="${esc(d.id)}"><button type="submit" class="danger">Excluir</button></form></div>`;
+      }).join('') || '<div class="card"><div class="task">Nenhuma demonstração gerada ainda. Quando um cliente pedir, o Muse cria pela API e o link aparece aqui.</div></div>';
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(page('Demonstrações — Muse Control Hub', `
+        <div class="topbar"><div><h1>Demonstrações</h1>
+        <div class="sub">Links gerados para fechar vendas.</div></div></div>
+        ${nav('demos')}
+        ${rows}`, '', true));
+    }
+    if (req.method === 'POST' && p === '/demos/delete') {
+      const body = await readBody(req);
+      state.demos = state.demos.filter(d => d.id !== String(body.id || ''));
+      save();
+      res.writeHead(302, { Location: '/demos' });
+      return res.end();
+    }
+
     if (req.method === 'GET' && p === '/api/queue') return sendJson(res, 200, snapshot());
     if (req.method === 'GET' && p === '/api/messages') return sendJson(res, 200, { messages: state.messages.slice(-100) });
 
